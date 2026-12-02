@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MPTCP 双专线发送端演练</title>
+<style>
+  :root {
+    --bg: #0f172a; --panel: #1e293b; --panel2: #273449;
+    --line: #334155; --text: #e2e8f0; --muted: #94a3b8;
+    --a: #38bdf8; --b: #34d399; --warn: #fbbf24;
+    --danger: #f87171; --ok: #4ade80; --purple: #c084fc;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  header {
+    padding: 14px 22px; background: var(--panel);
+    border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  }
+  header h1 { font-size: 18px; margin: 0; }
+  header .hint { color: var(--muted); font-size: 12px; }
+  main { padding: 18px 22px; display: grid; gap: 16px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 1100px) { .grid2 { grid-template-columns: 1fr; } }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 14px 16px;
+  }
+  .panel h2 {
+    font-size: 14px; margin: 0 0 10px; color: var(--muted);
+    letter-spacing: .5px; text-transform: uppercase;
+  }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--line);
+    border-radius: 7px; padding: 7px 12px; cursor: pointer; font-size: 13px;
+  }
+  button:hover { border-color: var(--a); }
+  button.danger { border-color: var(--danger); color: var(--danger); }
+  button.warn { border-color: var(--warn); color: var(--warn); }
+  button.primary { border-color: var(--a); color: var(--a); }
+  input {
+    background: var(--bg); border: 1px solid var(--line); color: var(--text);
+    border-radius: 7px; padding: 7px 10px; width: 130px; font-size: 13px;
+  }
+  .kv { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .kv .cell {
+    background: var(--panel2); border-radius: 8px; padding: 8px 10px;
+  }
+  .kv .cell .k { color: var(--muted); font-size: 12px; }
+  .kv .cell .v { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .bar {
+    height: 12px; border-radius: 6px; background: var(--bg);
+    overflow: hidden; border: 1px solid var(--line); margin-top: 6px;
+  }
+  .bar > i { display: block; height: 100%; background: linear-gradient(90deg, var(--a), var(--purple)); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left;
+           font-variant-numeric: tabular-nums; }
+  th { color: var(--muted); font-weight: 500; }
+  .tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; }
+  .tag.on { background: rgba(74,222,128,.15); color: var(--ok); }
+  .tag.off { background: rgba(248,113,113,.15); color: var(--danger); }
+  .tag.data { background: rgba(56,189,248,.15); color: var(--a); }
+  .tag.retrans { background: rgba(192,132,252,.18); color: var(--purple); }
+  .tag.acked { color: var(--ok); }
+  .tag.unacked { color: var(--warn); }
+  .flowA { border-left: 3px solid var(--a); }
+  .flowB { border-left: 3px solid var(--b); }
+  .mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .ranges { font-family: ui-monospace, Menlo, Consolas, monospace;
+            font-size: 12px; color: var(--muted); word-break: break-all; }
+  #events { max-height: 340px; overflow: auto; }
+  #events .ev { padding: 5px 8px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+  #events .ev .t { color: var(--muted); margin-right: 8px; }
+  .kind-send { color: var(--a); } .kind-ack { color: var(--b); }
+  .kind-data_ack { color: var(--warn); } .kind-retrans { color: var(--purple); }
+  .kind-disconnect { color: var(--danger); } .kind-reclaim { color: var(--ok); }
+  .kind-reconnect, .kind-write, .kind-reset { color: var(--muted); }
+  #toast {
+    position: fixed; right: 18px; bottom: 18px; max-width: 420px;
+    background: #450a0a; border: 1px solid var(--danger); color: #fecaca;
+    padding: 10px 14px; border-radius: 8px; display: none; z-index: 99;
+  }
+  .subhead { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .subhead h3 { margin: 0; font-size: 15px; }
+  .small { font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>MPTCP 双专线发送端演练</h1>
+  <span class="hint">两级确认：子流 TCP ACK 释放本路窗口 · 连接 DATA_ACK + 各在线路 TCP 确认齐备才回收正文缓存（32 KiB）</span>
+  <span style="flex:1"></span>
+  <button class="warn" onclick="resetAll()">重置演练</button>
+</header>
+
+<main>
+  <section class="panel">
+    <h2>操作区</h2>
+    <div class="row" style="margin-bottom:10px">
+      <strong>分段写入制品：</strong>
+      <input id="writeSize" type="number" value="2048" min="1" max="32768">
+      <button class="primary" onclick="doWrite()">写入</button>
+      <button onclick="doWriteN(4)">连写 4 段 × MSS</button>
+      <span class="small">写入即按各在线路窗口自动调度发送</span>
+    </div>
+    <div class="row" style="margin-bottom:10px">
+      <strong>子流操作：</strong>
+      <button class="danger" onclick="disconnect('A')">断开 A</button>
+      <button class="danger" onclick="disconnect('B')">断开 B</button>
+      <button onclick="reconnect('A')">重连 A</button>
+      <button onclick="reconnect('B')">重连 B</button>
+    </div>
+    <div class="row">
+      <strong>A 路 TCP ACK：</strong>
+      <input id="ackA" type="number" placeholder="ack_no">
+      <button onclick="tcpAck('A')">提交 A 的 TCP ACK</button>
+      <button onclick="ackAll('A')">ACK 到 send_nxt</button>
+      <span style="width:18px"></span>
+      <strong>B 路 TCP ACK：</strong>
+      <input id="ackB" type="number" placeholder="ack_no">
+      <button onclick="tcpAck('B')">提交 B 的 TCP ACK</button>
+      <button onclick="ackAll('B')">ACK 到 send_nxt</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <strong>连接 DATA_ACK：</strong>
+      <input id="dataAck" type="number" placeholder="ack_dsn">
+      <button class="warn" onclick="dataAck()">提交 DATA_ACK</button>
+      <button onclick="dataAckTo(4000)">到 4000</button>
+      <button onclick="dataAckAll()">ACK 到 write_nxt</button>
+    </div>
+  </section>
+
+  <section class="grid2">
+    <div class="panel">
+      <h2>连接与正文缓存</h2>
+      <div class="kv">
+        <div class="cell"><div class="k">write_nxt（写入点）</div><div class="v mono" id="writeNxt">-</div></div>
+        <div class="cell"><div class="k">DATA_ACK</div><div class="v mono" id="dataAckVal">-</div></div>
+        <div class="cell"><div class="k">reclaim_base（回收点）</div><div class="v mono" id="reclaimBase">-</div></div>
+        <div class="cell"><div class="k">累计写入</div><div class="v mono" id="bytesWritten">-</div></div>
+        <div class="cell"><div class="k">累计 DATA_ACK 字节</div><div class="v mono" id="bytesDataAcked">-</div></div>
+        <div class="cell"><div class="k">累计回收字节</div><div class="v mono" id="bytesReclaimed">-</div></div>
+      </div>
+      <div style="margin-top:12px">
+        <div class="small">正文缓存：<span id="bufText"></span></div>
+        <div class="bar"><i id="bufBar" style="width:0%"></i></div>
+      </div>
+      <div style="margin-top:10px" class="small">
+        待发区间（pending）：<span class="ranges" id="pendingRanges">[]</span>
+      </div>
+      <div class="small" style="margin-top:6px">
+        补发队列（retrans，DSN 沿用原值）：<span class="ranges" id="retransQueue">[]</span>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>事件流（最新在上）</h2>
+      <div id="events"></div>
+    </div>
+  </section>
+
+  <section class="grid2" id="flowPanels"></section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+let state = null;
+const api = async (url, opts) => {
+  const r = await fetch(url, opts || {});
+  const data = await r.json();
+  if (!r.ok) {
+    showToast((data.detail || r.statusText) + '');
+    throw new Error(data.detail || r.statusText);
+  }
+  state = data;
+  render();
+  return data;
+};
+const post = (url, body) => api(url, {
+  method: 'POST',
+  headers: {'Content-Type': 'application/json'},
+  body: body === undefined ? null : JSON.stringify(body)
+});
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = '✗ ' + msg; t.style.display = 'block';
+  clearTimeout(t._timer);
+  t._timer = setTimeout(() => t.style.display = 'none', 4000);
+}
+function fmt(n) { return n.toLocaleString('en-US'); }
+function ranges(arr) {
+  if (!arr || !arr.length) return '[]';
+  return arr.map(([s, e]) => `[${s},${e})`).join(' ');
+}
+
+async function doWrite() {
+  const size = parseInt(document.getElementById('writeSize').value, 10);
+  await post('/api/write', {size});
+}
+async function doWriteN(n) {
+  const size = parseInt(document.getElementById('writeSize').value, 10);
+  for (let i = 0; i < n; i++) {
+    try { await post('/api/write', {size}); } catch (e) { break; }
+  }
+}
+const disconnect = (n) => post(`/api/subflow/${n}/disconnect`);
+const reconnect = (n) => post(`/api/subflow/${n}/reconnect`, {});
+async function tcpAck(n) {
+  const v = parseInt(document.getElementById('ack' + n).value, 10);
+  if (Number.isNaN(v)) return showToast('请输入 TCP ack_no');
+  await post(`/api/subflow/${n}/tcp-ack`, {ack_no: v});
+}
+async function ackAll(n) {
+  const v = state.subflows[n].send_nxt;
+  document.getElementById('ack' + n).value = v;
+  await post(`/api/subflow/${n}/tcp-ack`, {ack_no: v});
+}
+async function dataAck() {
+  const v = parseInt(document.getElementById('dataAck').value, 10);
+  if (Number.isNaN(v)) return showToast('请输入 DATA_ACK 序号');
+  await post('/api/data-ack', {ack_dsn: v});
+}
+const dataAckTo = (v) => post('/api/data-ack', {ack_dsn: v});
+const dataAckAll = () => post('/api/data-ack', {ack_dsn: state.connection.write_nxt});
+const resetAll = () => post('/api/reset');
+
+function flowPanel(name, f) {
+  const color = name === 'A' ? 'var(--a)' : 'var(--b)';
+  const winPct = Math.round(100 * f.window_in_use / f.window_limit);
+  const segs = f.segments.slice().reverse().map(s => `
+    <tr>
+      <td><span class="tag ${s.kind}">${s.kind === 'retrans' ? '补发' + (s.origin ? '（原'+s.origin+'路）' : '') : '原始'}</span></td>
+      <td class="mono">[${s.dsn_range[0]}, ${s.dsn_range[1]})</td>
+      <td class="mono">[${s.tcp_range[0]}, ${s.tcp_range[1]})</td>
+      <td>${s.incarnation}</td>
+      <td><span class="tag ${s.acked ? 'acked' : 'unacked'}">${s.acked ? 'TCP 已确认' : '在途'}</span></td>
+    </tr>`).join('');
+  return `
+  <div class="panel flow${name}">
+    <div class="subhead">
+      <h3 style="color:${color}">子流 ${name}</h3>
+      <span class="tag ${f.online ? 'on' : 'off'}">${f.online ? '在线' : '已断开'}</span>
+      <span class="small">第 ${f.incarnation} 代</span>
+    </div>
+    <div class="kv">
+      <div class="cell"><div class="k">累计 TCP ACK 字节</div><div class="v mono">${fmt(f.bytes_acked)}</div></div>
+      <div class="cell"><div class="k">累计发送字节</div><div class="v mono">${fmt(f.bytes_sent)}</div></div>
+      <div class="cell"><div class="k">代发补发字节</div><div class="v mono">${fmt(f.retrans_sent)}</div></div>
+      <div class="cell"><div class="k">snd_una</div><div class="v mono">${f.snd_una}</div></div>
+      <div class="cell"><div class="k">send_nxt</div><div class="v mono">${f.send_nxt}</div></div>
+      <div class="cell"><div class="k">TCP ACK 次数</div><div class="v mono">${f.ack_events}</div></div>
+    </div>
+    <div style="margin-top:10px">
+      <div class="small">发送窗口：${fmt(f.window_in_use)} / ${fmt(f.window_limit)} B（余量 ${fmt(f.window_available)} B）</div>
+      <div class="bar"><i style="width:${winPct}%;background:${color}"></i></div>
+    </div>
+    <div class="small" style="margin-top:8px">
+      本路在途（未 TCP 确认）DSN 区间：<span class="ranges">${ranges(f.unacked_dsn_ranges)}</span>
+    </div>
+    <table style="margin-top:8px">
+      <thead><tr><th>类型</th><th>DSN 区间（数据序号）</th><th>TCP 序号区间</th><th>代次</th><th>状态</th></tr></thead>
+      <tbody>${segs || '<tr><td colspan="5" class="small">暂无发送记录</td></tr>'}</tbody>
+    </table>
+  </div>`;
+}
+
+function render() {
+  if (!state) return;
+  const c = state.connection, b = state.buffer;
+  document.getElementById('writeNxt').textContent = c.write_nxt;
+  document.getElementById('dataAckVal').textContent = c.data_ack;
+  document.getElementById('reclaimBase').textContent = c.reclaim_base;
+  document.getElementById('bytesWritten').textContent = fmt(c.bytes_written);
+  document.getElementById('bytesDataAcked').textContent = fmt(c.bytes_data_acked);
+  document.getElementById('bytesReclaimed').textContent = fmt(c.bytes_reclaimed);
+  document.getElementById('bufText').textContent =
+    `已用 ${fmt(b.used)} / ${fmt(b.limit)} B · 余量 ${fmt(b.free)} B`;
+  document.getElementById('bufBar').style.width = (100 * b.used / b.limit) + '%';
+  document.getElementById('pendingRanges').textContent = ranges(state.pending_ranges);
+  document.getElementById('retransQueue').textContent = ranges(state.retrans_queue);
+  document.getElementById('flowPanels').innerHTML =
+    flowPanel('A', state.subflows.A) + flowPanel('B', state.subflows.B);
+  document.getElementById('events').innerHTML = state.events.map(ev =>
+    `<div class="ev"><span class="t mono">#${ev.id}</span>` +
+    `<span class="kind-${ev.kind}">[${ev.kind}]</span> ${ev.message}</div>`
+  ).join('');
+}
+
+api('/api/state');
+</script>
+</body>
+</html>
